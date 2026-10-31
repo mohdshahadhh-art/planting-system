@@ -69,23 +69,69 @@ export default function App() {
     setIsDarkMode(prev => !prev);
   };
 
-  const handleLoginSuccess = (operatorData) => {
-    setOperator(operatorData);
-  };
-
-  const handleLogout = () => {
-    signOutGoogle();
-    setOperator(null);
-  };
-
   const currentUserId = useMemo(() => {
     return operator?.email || operator?.id || 'guest';
   }, [operator]);
+
+  // Track the user whose data is actively loaded into React state
+  const activeUserRef = useRef(currentUserId);
+  const isInitialMountRef = useRef(true);
+  const isRemoteUpdatingRef = useRef(false);
 
   // Core Data scoped to the currently signed-in user account
   const [plants, setPlants] = useState(() => loadPlants(currentUserId));
   const [activityLogs, setActivityLogs] = useState(() => loadActivityLogs(currentUserId));
   const [settings, setSettings] = useState(() => loadSettings(currentUserId));
+
+  const handleLoginSuccess = (operatorData) => {
+    const newUserId = operatorData?.email || operatorData?.id || 'guest';
+    activeUserRef.current = newUserId;
+    isRemoteUpdatingRef.current = true;
+
+    // Load target user's isolated data from storage
+    const userPlants = loadPlants(newUserId);
+    const userLogs = loadActivityLogs(newUserId);
+    const userSettings = loadSettings(newUserId);
+
+    setPlants(userPlants);
+    setActivityLogs(userLogs);
+    setSettings(userSettings);
+    setOperator(operatorData);
+
+    // Fetch cloud state specifically for this user
+    fetchLatestCloudState(newUserId).then((remoteData) => {
+      if (remoteData?.plants && remoteData.plants.length > 0) {
+        setPlants(remoteData.plants);
+        if (remoteData.activityLogs) setActivityLogs(remoteData.activityLogs);
+        if (remoteData.settings) setSettings(prev => ({ ...prev, ...remoteData.settings }));
+      }
+      setTimeout(() => {
+        isRemoteUpdatingRef.current = false;
+      }, 400);
+    }).catch(() => {
+      isRemoteUpdatingRef.current = false;
+    });
+  };
+
+  const handleLogout = () => {
+    signOutGoogle();
+    activeUserRef.current = 'guest';
+    isRemoteUpdatingRef.current = true;
+
+    // Reset state to isolated guest data
+    const guestPlants = loadPlants('guest');
+    const guestLogs = loadActivityLogs('guest');
+    const guestSettings = loadSettings('guest');
+
+    setPlants(guestPlants);
+    setActivityLogs(guestLogs);
+    setSettings(guestSettings);
+    setOperator(null);
+
+    setTimeout(() => {
+      isRemoteUpdatingRef.current = false;
+    }, 400);
+  };
   
   // Navigation & Search
   const [activeTab, setActiveTab] = useState('garden');
@@ -114,37 +160,6 @@ export default function App() {
   const dismissToast = useCallback((id) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
-
-  // Synchronization Guards against echo loops and mount spam
-  const isInitialMountRef = useRef(true);
-  const isRemoteUpdatingRef = useRef(false);
-
-  // Account Switching & User Isolation Effect:
-  // When switching from Account A to Account B, immediately swap to Account B's isolated garden data
-  useEffect(() => {
-    isRemoteUpdatingRef.current = true;
-    const userPlants = loadPlants(currentUserId);
-    const userLogs = loadActivityLogs(currentUserId);
-    const userSettings = loadSettings(currentUserId);
-
-    setPlants(userPlants);
-    setActivityLogs(userLogs);
-    setSettings(userSettings);
-
-    // Pull cloud state specifically for this user account
-    fetchLatestCloudState(currentUserId).then((remoteData) => {
-      if (remoteData?.plants && remoteData.plants.length > 0) {
-        setPlants(remoteData.plants);
-        if (remoteData.activityLogs) setActivityLogs(remoteData.activityLogs);
-        if (remoteData.settings) setSettings(prev => ({ ...prev, ...remoteData.settings }));
-      }
-      setTimeout(() => {
-        isRemoteUpdatingRef.current = false;
-      }, 500);
-    }).catch(() => {
-      isRemoteUpdatingRef.current = false;
-    });
-  }, [currentUserId]);
 
   // Real-Time Cloud Synchronization Lifecycle
   useEffect(() => {
@@ -195,21 +210,24 @@ export default function App() {
     return () => clearInterval(interval);
   }, [plants, settings.winterMode, addToast]);
 
-  // Persist locally for current user
+  // Persist locally for current user ONLY when plants belong to activeUserRef
   useEffect(() => {
     if (isRemoteUpdatingRef.current) return;
+    if (activeUserRef.current !== currentUserId) return;
     savePlants(plants, currentUserId);
-  }, [plants, currentUserId]);
+  }, [plants]);
 
   useEffect(() => {
     if (isRemoteUpdatingRef.current) return;
+    if (activeUserRef.current !== currentUserId) return;
     saveActivityLogs(activityLogs, currentUserId);
-  }, [activityLogs, currentUserId]);
+  }, [activityLogs]);
 
   useEffect(() => {
     if (isRemoteUpdatingRef.current) return;
+    if (activeUserRef.current !== currentUserId) return;
     saveSettings(settings, currentUserId);
-  }, [settings, currentUserId]);
+  }, [settings]);
 
   // Debounced push to cloud for current user account
   useEffect(() => {
@@ -217,16 +235,15 @@ export default function App() {
       isInitialMountRef.current = false;
       return;
     }
-    if (isRemoteUpdatingRef.current) {
-      return;
-    }
+    if (isRemoteUpdatingRef.current) return;
+    if (activeUserRef.current !== currentUserId) return;
 
     const timer = setTimeout(() => {
       pushStateToCloud({ plants, activityLogs, settings, user: operator });
     }, 600);
 
     return () => clearTimeout(timer);
-  }, [plants, activityLogs, settings, operator, currentUserId]);
+  }, [plants, activityLogs, settings]);
 
   const triggerConfetti = () => {
     try {
