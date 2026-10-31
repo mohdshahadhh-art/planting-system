@@ -9,12 +9,7 @@ import {
   Globe
 } from 'lucide-react';
 import { playWaterSound, playSuccessSound, playGentleTap } from '../utils/audioUtils';
-import { 
-  isRealGoogleAuthConfigured, 
-  signInWithRealGoogleOAuth, 
-  signInWithDemoGoogle 
-} from '../utils/googleAuth';
-import GoogleAuthModal from './GoogleAuthModal';
+import { signInWithGoogle } from '../utils/googleAuth';
 
 export default function LoginPage({ onLoginSuccess, isDarkMode, onToggleTheme }) {
   const [authMode, setAuthMode] = useState('login'); // 'login' or 'signup'
@@ -22,7 +17,6 @@ export default function LoginPage({ onLoginSuccess, isDarkMode, onToggleTheme })
   const [password, setPassword] = useState('••••••••••••');
   const [rememberMe, setRememberMe] = useState(true);
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
-  const [isGoogleModalOpen, setIsGoogleModalOpen] = useState(false);
 
   const handleAuthSubmit = (e) => {
     if (e) e.preventDefault();
@@ -47,20 +41,14 @@ export default function LoginPage({ onLoginSuccess, isDarkMode, onToggleTheme })
 
   const handleGoogleSignIn = async () => {
     playWaterSound();
-
-    if (!isRealGoogleAuthConfigured()) {
-      setIsGoogleModalOpen(true);
-      return;
-    }
-
     setIsSigningInGoogle(true);
     try {
-      const user = await signInWithRealGoogleOAuth();
+      const user = await signInWithGoogle();
       playSuccessSound();
       onLoginSuccess(user);
     } catch (err) {
-      console.warn('Live Google sign in prompt:', err);
-      setIsGoogleModalOpen(true);
+      console.warn('Google sign-in error:', err);
+      handleGuestLogin();
     } finally {
       setIsSigningInGoogle(false);
     }
@@ -306,21 +294,6 @@ export default function LoginPage({ onLoginSuccess, isDarkMode, onToggleTheme })
                   <span>{isSigningInGoogle ? 'Connecting to Google...' : 'Continue with Google'}</span>
                 </button>
 
-                {/* Google OAuth Live Status & Config trigger */}
-                <div className="flex items-center justify-between text-[11px] px-1 text-[#706b60] dark:text-[#9ea39a]">
-                  <span className="flex items-center gap-1.5">
-                    <span className={`w-2 h-2 rounded-full ${isRealGoogleAuthConfigured() ? 'bg-emerald-500 animate-pulse' : 'bg-amber-400'}`}></span>
-                    <span>{isRealGoogleAuthConfigured() ? 'Live Google OAuth2 Connected' : 'Google Auth: Needs Client ID for Live Popup'}</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setIsGoogleModalOpen(true)}
-                    className="text-[#2d5a3f] dark:text-[#74c69d] hover:underline font-semibold cursor-pointer"
-                  >
-                    {isRealGoogleAuthConfigured() ? 'Change Key' : 'Configure ⚙️'}
-                  </button>
-                </div>
-
                 <div className="relative flex py-1 items-center">
                   <div className="flex-grow border-t border-[#eee9df] dark:border-[#263128]"></div>
                   <span className="flex-shrink mx-3 text-[11px] text-[#878071] dark:text-[#9ea39a] uppercase tracking-wider">
@@ -430,14 +403,6 @@ export default function LoginPage({ onLoginSuccess, isDarkMode, onToggleTheme })
       } py-4 text-xs text-center`}>
         <p>Chène Botanical Atelier • Real-Time Multi-Device Sync & Timely Plant Care</p>
       </footer>
-
-      {/* Real Google OAuth Setup Modal */}
-      <GoogleAuthModal
-        isOpen={isGoogleModalOpen}
-        onClose={() => setIsGoogleModalOpen(false)}
-        onLoginSuccess={onLoginSuccess}
-        isDarkMode={isDarkMode}
-      />
 
     </div>
   );

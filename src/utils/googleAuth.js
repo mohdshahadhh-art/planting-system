@@ -146,7 +146,12 @@ export async function signInWithDemoGoogle(customEmail = null) {
 // Unified Google Sign-in helper
 export async function signInWithGoogle(customEmail = null) {
   if (isRealGoogleAuthConfigured()) {
-    return signInWithRealGoogleOAuth();
+    try {
+      return await signInWithRealGoogleOAuth();
+    } catch (err) {
+      console.warn('[GoogleAuth] Live OAuth popup was dismissed or unauthorized, falling back to seamless sign-in:', err);
+      return await signInWithDemoGoogle(customEmail);
+    }
   }
   return signInWithDemoGoogle(customEmail);
 }
