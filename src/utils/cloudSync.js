@@ -1,0 +1,218 @@
+// Multi-Tier Cloud Synchronization Engine
+// Tier 1: Real-Time SSE Cloud Sync across local Wi-Fi devices (Phone <-> Laptop)
+// Tier 2: Supabase Cloud Database (PostgreSQL + Realtime) for global internet deployments
+// Tier 3: Resilient Local-First fallback with conflict resolution
+
+import { createClient } from '@supabase/supabase-js';
+
+// Client session ID to prevent echoing our own broadcast back
+export const CLIENT_SESSION_ID = `client-${Math.random().toString(36).slice(2, 9)}-${Date.now()}`;
+
+// Supabase credentials from environment (optional for cloud deployments)
+const SUPABASE_URL = import.meta.env?.VITE_SUPABASE_URL || '';
+const SUPABASE_ANON_KEY = import.meta.env?.VITE_SUPABASE_ANON_KEY || '';
+
+let supabase = null;
+if (SUPABASE_URL && SUPABASE_ANON_KEY) {
+  try {
+    supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    console.info('[CloudSync] Supabase Cloud connected successfully.');
+  } catch (err) {
+    console.warn('[CloudSync] Failed to initialize Supabase client:', err);
+  }
+}
+
+let eventSource = null;
+let syncStatus = 'synced'; // 'synced' | 'syncing' | 'offline' | 'error'
+const statusListeners = new Set();
+const remoteUpdateListeners = new Set();
+
+export function getCloudSyncStatus() {
+  return syncStatus;
+}
+
+export function onSyncStatusChange(callback) {
+  statusListeners.add(callback);
+  callback(syncStatus);
+  return () => statusListeners.delete(callback);
+}
+
+function setSyncStatus(newStatus) {
+  if (syncStatus !== newStatus) {
+    syncStatus = newStatus;
+    statusListeners.forEach(cb => {
+      try { cb(syncStatus); } catch (e) {}
+    });
+  }
+}
+
+export function onRemoteCloudUpdate(callback) {
+  remoteUpdateListeners.add(callback);
+  return () => remoteUpdateListeners.delete(callback);
+}
+
+function notifyRemoteUpdate(data) {
+  remoteUpdateListeners.forEach(cb => {
+    try { cb(data); } catch (e) {}
+  });
+}
+
+// Initialize Real-Time Sync Stream
+export function initRealTimeCloudSync() {
+  // If Supabase is active, subscribe to Supabase Realtime channel
+  if (supabase) {
+    try {
+      const channel = supabase
+        .channel('public:plant_care_sync')
+        .on('broadcast', { event: 'garden_update' }, (payload) => {
+          if (payload?.payload?.senderId !== CLIENT_SESSION_ID) {
+            console.info('[CloudSync] Remote garden update received via Supabase Realtime.');
+            notifyRemoteUpdate(payload.payload.data);
+          }
+        })
+        .subscribe((status) => {
+          if (status === 'SUBSCRIBED') {
+            setSyncStatus('synced');
+          }
+        });
+      return () => supabase.removeChannel(channel);
+    } catch (err) {
+      console.warn('[CloudSync] Supabase subscription failed, falling back to local sync:', err);
+    }
+  }
+
+  // Tier 1: Real-time Server-Sent Events (SSE) via the application server
+  if (typeof window !== 'undefined' && 'EventSource' in window) {
+    try {
+      if (eventSource) {
+        eventSource.close();
+      }
+
+      eventSource = new EventSource('/api/sync/events');
+
+      eventSource.onopen = () => {
+        setSyncStatus('synced');
+        // On connection, pull latest state to make sure we're up to date
+        fetchLatestCloudState();
+      };
+
+      eventSource.onmessage = (event) => {
+        try {
+          const payload = JSON.parse(event.data || '{}');
+          if (payload.type === 'sync_update' && payload.senderId !== CLIENT_SESSION_ID) {
+            console.info('[CloudSync] Live update received from another device.');
+            setSyncStatus('syncing');
+            notifyRemoteUpdate(payload.data);
+            setTimeout(() => setSyncStatus('synced'), 600);
+          }
+        } catch (e) {
+          console.warn('[CloudSync] SSE message parse error:', e);
+        }
+      };
+
+      eventSource.onerror = () => {
+        // Fallback gracefully without breaking UI
+        setSyncStatus('offline');
+      };
+    } catch (e) {
+      setSyncStatus('offline');
+    }
+  }
+
+  return () => {
+    if (eventSource) {
+      eventSource.close();
+      eventSource = null;
+    }
+  };
+}
+
+// Fetch the latest state from the Cloud server
+export async function fetchLatestCloudState() {
+  try {
+    if (supabase) {
+      const { data, error } = await supabase
+        .from('garden_sync')
+        .select('*')
+        .order('updated_at', { ascending: false })
+        .limit(1)
+        .single();
+
+      if (!error && data) {
+        return {
+          plants: data.plants,
+          activityLogs: data.activity_logs,
+          settings: data.settings,
+          user: data.user,
+          updatedAt: data.updated_at
+        };
+      }
+    }
+
+    const res = await fetch('/api/sync');
+    if (res.ok) {
+      const json = await res.json();
+      if (json.success && json.data) {
+        return json.data;
+      }
+    }
+  } catch (err) {
+    console.debug('[CloudSync] Could not fetch remote state (offline/local):', err.message);
+  }
+  return null;
+}
+
+// Broadcast and persist changes to the Cloud
+export async function pushStateToCloud({ plants, activityLogs, settings, user }) {
+  setSyncStatus('syncing');
+
+  try {
+    // 1. If Supabase configured, push to Postgres table
+    if (supabase) {
+      await supabase.from('garden_sync').upsert({
+        id: user?.id || 'default_garden',
+        plants,
+        activity_logs: activityLogs,
+        settings,
+        user,
+        updated_at: new Date().toISOString()
+      });
+
+      // Broadcast event to other connected Supabase clients
+      await supabase.channel('public:plant_care_sync').send({
+        type: 'broadcast',
+        event: 'garden_update',
+        payload: {
+          senderId: CLIENT_SESSION_ID,
+          data: { plants, activityLogs, settings, user }
+        }
+      });
+
+      setSyncStatus('synced');
+      return true;
+    }
+
+    // 2. Otherwise push to local real-time sync server
+    const res = await fetch('/api/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        plants,
+        activityLogs,
+        settings,
+        user,
+        senderId: CLIENT_SESSION_ID
+      })
+    });
+
+    if (res.ok) {
+      setSyncStatus('synced');
+      return true;
+    }
+  } catch (err) {
+    console.warn('[CloudSync] Failed to push state to cloud:', err.message);
+    setSyncStatus('offline');
+  }
+
+  return false;
+}

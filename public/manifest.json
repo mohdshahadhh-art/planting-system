@@ -1,0 +1,18 @@
+{
+  "name": "Chène Botanical — Plant Care Reminder",
+  "short_name": "Chène Plant",
+  "description": "Timely notifications and care reminders for watering, fertilizing, and pruning houseplants.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#faf8f5",
+  "theme_color": "#2d5a3f",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "192x192 512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,692 @@
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import confetti from 'canvas-confetti';
+import Navbar from './components/Navbar';
+import HeroTelemetry from './components/HeroTelemetry';
+import StatsOverview from './components/StatsOverview';
+import PlantGrid from './components/PlantGrid';
+import CareQueue from './components/CareQueue';
+import CareCalendar from './components/CareCalendar';
+import AddPlantModal from './components/AddPlantModal';
+import PlantDetailsModal from './components/PlantDetailsModal';
+import PlantEncyclopediaModal from './components/PlantEncyclopediaModal';
+import CareHistoryModal from './components/CareHistoryModal';
+import SettingsModal from './components/SettingsModal';
+import ToastContainer from './components/ToastContainer';
+import LoginPage from './components/LoginPage';
+import IOSInstallPrompt from './components/IOSInstallPrompt';
+
+import { loadPlants, savePlants, loadActivityLogs, saveActivityLogs, loadSettings, saveSettings } from './utils/storage';
+import { collectGardenTasks, addDays, addHours } from './utils/dateUtils';
+import { checkAndNotifyDueTasks } from './utils/notificationManager';
+import { playWaterSound, playSuccessSound, playSnipSound, setSoundEnabled } from './utils/audioUtils';
+import { CARE_ACTIVITY_TYPES } from './data/plantCareEncyclopedia';
+import { 
+  initRealTimeCloudSync, 
+  pushStateToCloud, 
+  fetchLatestCloudState, 
+  onRemoteCloudUpdate, 
+  getCloudSyncStatus,
+  onSyncStatusChange 
+} from './utils/cloudSync';
+import { getCurrentUser, signOutGoogle } from './utils/googleAuth';
+
+export default function App() {
+  const [operator, setOperator] = useState(() => {
+    return getCurrentUser() || (() => {
+      try {
+        const saved = localStorage.getItem('cyber_operator_session');
+        return saved ? JSON.parse(saved) : null;
+      } catch {
+        return null;
+      }
+    })();
+  });
+
+  const [isDarkMode, setIsDarkMode] = useState(() => {
+    try {
+      const saved = localStorage.getItem('cyber_theme_mode');
+      return saved ? saved === 'dark' : false; // Defaults to warm museum parchment
+    } catch {
+      return false;
+    }
+  });
+
+  const [cloudSyncStatus, setCloudSyncStatus] = useState(() => getCloudSyncStatus());
+
+  useEffect(() => {
+    if (isDarkMode) {
+      document.documentElement.classList.add('dark');
+      document.body.className = 'bg-[#141816] text-[#e8e5dc] antialiased selection:bg-[#2d5a3f] selection:text-[#faf8f5] transition-colors duration-300';
+      localStorage.setItem('cyber_theme_mode', 'dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+      document.body.className = 'bg-[#faf8f5] text-[#242622] antialiased selection:bg-[#2d5a3f] selection:text-[#faf8f5] transition-colors duration-300';
+      localStorage.setItem('cyber_theme_mode', 'light');
+    }
+  }, [isDarkMode]);
+
+  const toggleTheme = () => {
+    setIsDarkMode(prev => !prev);
+  };
+
+  const handleLoginSuccess = (operatorData) => {
+    setOperator(operatorData);
+  };
+
+  const handleLogout = () => {
+    signOutGoogle();
+    setOperator(null);
+  };
+
+  // Core Data
+  const [plants, setPlants] = useState(() => loadPlants());
+  const [activityLogs, setActivityLogs] = useState(() => loadActivityLogs());
+  const [settings, setSettings] = useState(() => loadSettings());
+  
+  // Navigation & Search
+  const [activeTab, setActiveTab] = useState('garden');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+
+  // Modals state
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [editingPlant, setEditingPlant] = useState(null);
+  const [inspectingPlant, setInspectingPlant] = useState(null);
+  const [isEncyclopediaOpen, setIsEncyclopediaOpen] = useState(false);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+
+  // In-app toasts
+  const [toasts, setToasts] = useState([]);
+
+  useEffect(() => {
+    setSoundEnabled(settings.soundEnabled);
+  }, [settings.soundEnabled]);
+
+  const addToast = useCallback((toast) => {
+    setToasts((prev) => [toast, ...prev.slice(0, 4)]);
+  }, []);
+
+  const dismissToast = useCallback((id) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  // Synchronization Guards against echo loops and mount spam
+  const isInitialMountRef = useRef(true);
+  const isRemoteUpdatingRef = useRef(false);
+
+  // Real-Time Cloud Synchronization Lifecycle
+  useEffect(() => {
+    const unsubStatus = onSyncStatusChange((status) => {
+      setCloudSyncStatus(status);
+    });
+
+    const unsubRemote = onRemoteCloudUpdate((remoteData) => {
+      if (remoteData) {
+        isRemoteUpdatingRef.current = true;
+        if (remoteData.plants) setPlants(remoteData.plants);
+        if (remoteData.activityLogs) setActivityLogs(remoteData.activityLogs);
+        if (remoteData.settings) setSettings(prev => ({ ...prev, ...remoteData.settings }));
+        addToast({
+          id: `toast-sync-${Date.now()}`,
+          type: 'info',
+          title: '☁️ Real-Time Cloud Synced',
+          message: 'Garden updated live from your connected device.',
+          timestamp: new Date().toISOString()
+        });
+        setTimeout(() => {
+          isRemoteUpdatingRef.current = false;
+        }, 800);
+      }
+    });
+
+    const cleanupSync = initRealTimeCloudSync();
+
+    // Fetch initial state from cloud if available
+    fetchLatestCloudState().then((remoteData) => {
+      if (remoteData?.plants && remoteData.plants.length > 0) {
+        isRemoteUpdatingRef.current = true;
+        setPlants(remoteData.plants);
+        if (remoteData.activityLogs) setActivityLogs(remoteData.activityLogs);
+        if (remoteData.settings) setSettings(prev => ({ ...prev, ...remoteData.settings }));
+        setTimeout(() => {
+          isRemoteUpdatingRef.current = false;
+        }, 800);
+      }
+    });
+
+    return () => {
+      unsubStatus();
+      unsubRemote();
+      cleanupSync?.();
+    };
+  }, [addToast]);
+
+  const gardenTasks = useMemo(() => {
+    return collectGardenTasks(plants, settings.winterMode);
+  }, [plants, settings.winterMode]);
+
+  // Periodic Reminder Loop (runs every 30 seconds)
+  useEffect(() => {
+    checkAndNotifyDueTasks(plants, settings.winterMode, addToast);
+
+    const interval = setInterval(() => {
+      checkAndNotifyDueTasks(plants, settings.winterMode, addToast);
+    }, 30000);
+
+    return () => clearInterval(interval);
+  }, [plants, settings.winterMode, addToast]);
+
+  // Persist locally
+  useEffect(() => {
+    savePlants(plants);
+  }, [plants]);
+
+  useEffect(() => {
+    saveActivityLogs(activityLogs);
+  }, [activityLogs]);
+
+  useEffect(() => {
+    saveSettings(settings);
+  }, [settings]);
+
+  // Debounced push to cloud (skips initial mount and remote incoming updates to prevent echo loops)
+  useEffect(() => {
+    if (isInitialMountRef.current) {
+      isInitialMountRef.current = false;
+      return;
+    }
+    if (isRemoteUpdatingRef.current) {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      pushStateToCloud({ plants, activityLogs, settings, user: operator });
+    }, 600);
+
+    return () => clearTimeout(timer);
+  }, [plants, activityLogs, settings, operator]);
+
+  const triggerConfetti = () => {
+    try {
+      confetti({
+        particleCount: 40,
+        spread: 60,
+        origin: { y: 0.8 },
+        colors: ['#2d5a3f', '#447b59', '#659d79', '#8bbfa0', '#e9c46a']
+      });
+    } catch (e) {}
+  };
+
+  const handleCompleteTask = (plantId, activity) => {
+    const plant = plants.find((p) => p.id === plantId);
+    if (!plant) return;
+
+    if (activity === 'water') {
+      playWaterSound();
+    } else if (activity === 'prune') {
+      playSnipSound();
+    } else {
+      playSuccessSound();
+    }
+
+    triggerConfetti();
+
+    const timestamp = new Date().toISOString();
+    const actInfo = CARE_ACTIVITY_TYPES[activity] || { name: activity };
+
+    const updatedPlants = plants.map((p) => {
+      if (p.id !== plantId) return p;
+
+      const newLastCare = {
+        ...(p.lastCare || {}),
+        [activity]: timestamp
+      };
+
+      const newSnooze = { ...(p.snoozedUntil || {}) };
+      delete newSnooze[activity];
+
+      return {
+        ...p,
+        lastCare: newLastCare,
+        snoozedUntil: newSnooze
+      };
+    });
+
+    setPlants(updatedPlants);
+
+    const newLog = {
+      id: `log-${Date.now()}`,
+      plantId: plant.id,
+      plantName: plant.name,
+      activity,
+      timestamp,
+      notes: `Care action: ${actInfo.name} completed.`
+    };
+
+    setActivityLogs((prev) => [newLog, ...prev]);
+
+    addToast({
+      id: `toast-done-${Date.now()}`,
+      type: 'info',
+      title: `🌱 ${plant.name} ${activity.charAt(0).toUpperCase() + activity.slice(1)} Completed`,
+      message: `Next reminder scheduled based on your care frequency. Great job!`,
+      timestamp
+    });
+
+    if (inspectingPlant && inspectingPlant.id === plantId) {
+      const updatedInspecting = updatedPlants.find((p) => p.id === plantId);
+      setInspectingPlant(updatedInspecting);
+    }
+  };
+
+  const handleSnoozeTask = (plantId, activity, amount, unit) => {
+    const plant = plants.find((p) => p.id === plantId);
+    if (!plant) return;
+
+    const baseDate = new Date();
+    const newSnoozeDate = unit === 'hours' ? addHours(baseDate, amount) : addDays(baseDate, amount);
+
+    const updatedPlants = plants.map((p) => {
+      if (p.id !== plantId) return p;
+      return {
+        ...p,
+        snoozedUntil: {
+          ...(p.snoozedUntil || {}),
+          [activity]: newSnoozeDate.toISOString()
+        }
+      };
+    });
+
+    setPlants(updatedPlants);
+
+    addToast({
+      id: `toast-snooze-${Date.now()}`,
+      type: 'info',
+      title: `Reminder Snoozed`,
+      message: `${plant.name}'s ${activity} reminder snoozed until ${newSnoozeDate.toLocaleDateString()}.`,
+      timestamp: new Date().toISOString()
+    });
+  };
+
+  const handleBatchWaterDue = () => {
+    const waterDue = gardenTasks.filter(
+      (t) => t.activity === 'water' && (t.status === 'overdue' || t.status === 'due-today')
+    );
+
+    if (waterDue.length === 0) return;
+
+    playWaterSound();
+    triggerConfetti();
+
+    const timestamp = new Date().toISOString();
+    const newLogs = [];
+
+    const updatedPlants = plants.map((plant) => {
+      const needsWater = waterDue.some((t) => t.plantId === plant.id);
+      if (!needsWater) return plant;
+
+      newLogs.push({
+        id: `log-batch-${plant.id}-${Date.now()}`,
+        plantId: plant.id,
+        plantName: plant.name,
+        activity: 'water',
+        timestamp,
+        notes: 'Watered during batch care queue.'
+      });
+
+      return {
+        ...plant,
+        lastCare: {
+          ...(plant.lastCare || {}),
+          water: timestamp
+        },
+        snoozedUntil: {
+          ...(plant.snoozedUntil || {}),
+          water: null
+        }
+      };
+    });
+
+    setPlants(updatedPlants);
+    setActivityLogs((prev) => [...newLogs, ...prev]);
+
+    addToast({
+      id: `toast-batch-water-${Date.now()}`,
+      type: 'info',
+      title: `💧 Hydrated ${waterDue.length} Plants`,
+      message: `All thirsty plants have been marked as watered and scheduled for their next cycle.`,
+      timestamp
+    });
+  };
+
+  const handleBatchCompleteAllDue = () => {
+    const dueTasks = gardenTasks.filter((t) => t.status === 'overdue' || t.status === 'due-today');
+    if (dueTasks.length === 0) return;
+
+    playSuccessSound();
+    triggerConfetti();
+
+    const timestamp = new Date().toISOString();
+    const newLogs = [];
+
+    let updatedPlants = [...plants];
+    dueTasks.forEach((task) => {
+      newLogs.push({
+        id: `log-batch-all-${task.plantId}-${task.activity}-${Date.now()}`,
+        plantId: task.plantId,
+        plantName: task.plantName,
+        activity: task.activity,
+        timestamp,
+        notes: 'Completed in care checklist.'
+      });
+
+      updatedPlants = updatedPlants.map((p) => {
+        if (p.id !== task.plantId) return p;
+        return {
+          ...p,
+          lastCare: {
+            ...(p.lastCare || {}),
+            [task.activity]: timestamp
+          },
+          snoozedUntil: {
+            ...(p.snoozedUntil || {}),
+            [task.activity]: null
+          }
+        };
+      });
+    });
+
+    setPlants(updatedPlants);
+    setActivityLogs((prev) => [...newLogs, ...prev]);
+
+    addToast({
+      id: `toast-batch-all-${Date.now()}`,
+      type: 'info',
+      title: `🌟 Completed ${dueTasks.length} Care Tasks`,
+      message: `All due and overdue reminders have been completed.`,
+      timestamp
+    });
+  };
+
+  const handleSavePlant = (plantData) => {
+    if (editingPlant) {
+      setPlants((prev) => prev.map((p) => (p.id === plantData.id ? plantData : p)));
+      setEditingPlant(null);
+    } else {
+      setPlants((prev) => [plantData, ...prev]);
+    }
+  };
+
+  const handleDeletePlant = (plantId) => {
+    setPlants((prev) => prev.filter((p) => p.id !== plantId));
+    if (inspectingPlant && inspectingPlant.id === plantId) {
+      setInspectingPlant(null);
+    }
+  };
+
+  const handleAddFromEncyclopedia = (species) => {
+    const newPlantTemplate = {
+      name: species.commonName.split(' ')[0],
+      species: species.commonName,
+      room: 'Living Room',
+      potSize: '8 inch Ceramic',
+      light: species.light,
+      health: 'Thriving',
+      petSafe: species.petSafe,
+      imageUrl: species.imageUrl,
+      notes: species.description,
+      intervals: {
+        water: species.waterIntervalDays || 7,
+        fertilize: species.fertilizeIntervalDays || 28,
+        prune: species.pruneIntervalDays || 45,
+        mist: species.mistIntervalDays || 0,
+        rotate: species.rotateIntervalDays || 14,
+        repot: species.repotIntervalDays || 365
+      }
+    };
+    setEditingPlant(newPlantTemplate);
+    setIsAddModalOpen(true);
+  };
+
+  // If user is NOT logged in, show the clean, elegant sign-in page
+  if (!operator) {
+    return (
+      <LoginPage
+        onLoginSuccess={handleLoginSuccess}
+        isDarkMode={isDarkMode}
+        onToggleTheme={toggleTheme}
+      />
+    );
+  }
+
+  const urgentCount = gardenTasks.filter(t => t.status === 'overdue' || t.status === 'due-today').length;
+
+  return (
+    <div className={`min-h-screen ${
+      isDarkMode ? 'bg-[#141816] text-[#e8e5dc]' : 'bg-[#faf8f5] text-[#242622]'
+    } flex flex-col font-sans selection:bg-[#2d5a3f] selection:text-[#faf8f5] transition-colors duration-300 relative`}>
+      
+      {/* Navigation Header */}
+      <Navbar
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
+        searchQuery={searchQuery}
+        setSearchQuery={setSearchQuery}
+        onOpenAddModal={() => {
+          setEditingPlant(null);
+          setIsAddModalOpen(true);
+        }}
+        onOpenSettingsModal={() => setIsSettingsOpen(true)}
+        onOpenEncyclopediaModal={() => setIsEncyclopediaOpen(true)}
+        onOpenHistoryModal={() => setIsHistoryOpen(true)}
+        gardenTasks={gardenTasks}
+        onCompleteTask={handleCompleteTask}
+        onSnoozeTask={handleSnoozeTask}
+        onCompleteAllDue={handleBatchCompleteAllDue}
+        soundEnabled={settings.soundEnabled}
+        onToggleSound={() => {
+          const next = !settings.soundEnabled;
+          const newSettings = { ...settings, soundEnabled: next };
+          setSettings(newSettings);
+          saveSettings(newSettings);
+        }}
+        isDarkMode={isDarkMode}
+        onToggleTheme={toggleTheme}
+        currentOperator={operator}
+        onLogout={handleLogout}
+        cloudSyncStatus={cloudSyncStatus}
+      />
+
+      {/* Main Content */}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-8 pt-4 sm:pt-8 pb-28 lg:pb-8">
+        
+        {/* Hero Section: Blossom & Stratified Soil Display */}
+        {activeTab === 'garden' && (
+          <HeroTelemetry
+            onExploreWork={() => setActiveTab('garden')}
+            onViewQueue={() => setActiveTab('queue')}
+            urgentCount={urgentCount}
+            isDarkMode={isDarkMode}
+          />
+        )}
+
+        {/* Stats Overview */}
+        <StatsOverview
+          plants={plants}
+          gardenTasks={gardenTasks}
+          isWinterMode={settings.winterMode}
+          onFilterByStatus={(status) => {
+            if (status === 'overdue' || status === 'today') {
+              setActiveTab('queue');
+            }
+          }}
+          onBatchWaterDue={handleBatchWaterDue}
+          isDarkMode={isDarkMode}
+        />
+
+        {/* Tab 1: Plants Grid */}
+        {activeTab === 'garden' && (
+          <section className="space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-[#e8e4dc] dark:border-[#232a25]">
+              <div>
+                <h3 className="text-xl font-serif font-bold text-[#1a3324] dark:text-[#faf8f5]">
+                  My Plant Collection
+                </h3>
+                <p className="text-xs text-[#706a5e] dark:text-[#9ea39a]">
+                  Browse and tend to your indoor plants
+                </p>
+              </div>
+
+              <span className="text-xs text-[#2d5a3f] dark:text-[#74c69d] font-medium">
+                {plants.length} Plants in Garden
+              </span>
+            </div>
+
+            <PlantGrid
+              plants={plants}
+              searchQuery={searchQuery}
+              isWinterMode={settings.winterMode}
+              statusFilter={statusFilter}
+              setStatusFilter={setStatusFilter}
+              onCompleteTask={handleCompleteTask}
+              onSnoozeTask={handleSnoozeTask}
+              onOpenDetails={(plant) => setInspectingPlant(plant)}
+              onEditPlant={(plant) => {
+                setEditingPlant(plant);
+                setIsAddModalOpen(true);
+              }}
+              onDeletePlant={handleDeletePlant}
+              onOpenAddModal={() => {
+                setEditingPlant(null);
+                setIsAddModalOpen(true);
+              }}
+              isDarkMode={isDarkMode}
+            />
+          </section>
+        )}
+
+        {/* Tab 2: Care Checklist Queue */}
+        {activeTab === 'queue' && (
+          <CareQueue
+            tasks={gardenTasks}
+            onCompleteTask={handleCompleteTask}
+            onSnoozeTask={handleSnoozeTask}
+            onSelectPlant={(plantId) => {
+              const p = plants.find((item) => item.id === plantId);
+              if (p) setInspectingPlant(p);
+            }}
+            onBatchWaterDue={handleBatchWaterDue}
+            onBatchCompleteAllDue={handleBatchCompleteAllDue}
+            isDarkMode={isDarkMode}
+          />
+        )}
+
+        {/* Tab 3: Timeline Calendar */}
+        {activeTab === 'calendar' && (
+          <CareCalendar
+            plants={plants}
+            isWinterMode={settings.winterMode}
+            onCompleteTask={handleCompleteTask}
+            isDarkMode={isDarkMode}
+          />
+        )}
+
+      </main>
+
+      {/* Footer */}
+      <footer className={`border-t ${
+        isDarkMode ? 'border-[#232a25] bg-[#101412] text-[#8ea394]' : 'border-[#e8e4dc] bg-[#f4f1ec] text-[#635d51]'
+      } py-6 text-xs font-sans`}>
+        <div className="max-w-7xl mx-auto px-4 sm:px-8 flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left">
+          
+          <div className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-[#2d5a3f]"></span>
+            <span className="font-serif font-bold text-sm text-[#1a3324] dark:text-[#faf8f5]">C H È N E &nbsp; T</span>
+            <span className="text-[#a49f94]">|</span>
+            <span>Plant Care Atelier & Living Collection</span>
+          </div>
+
+          <div className="text-[#787265] dark:text-[#9ea39a]">
+            Signed in as <strong>{operator.name}</strong>
+          </div>
+
+        </div>
+      </footer>
+
+      {/* iOS Home Screen Install Guidance */}
+      <IOSInstallPrompt isDarkMode={isDarkMode} />
+
+      {/* Interactive Toast Notifications */}
+      <ToastContainer
+        toasts={toasts}
+        onDismiss={dismissToast}
+        onAction={handleCompleteTask}
+      />
+
+      {/* Modals */}
+      <AddPlantModal
+        isOpen={isAddModalOpen}
+        onClose={() => {
+          setIsAddModalOpen(false);
+          setEditingPlant(null);
+        }}
+        onSavePlant={handleSavePlant}
+        initialData={editingPlant}
+      />
+
+      <PlantDetailsModal
+        plant={inspectingPlant}
+        isOpen={!!inspectingPlant}
+        onClose={() => setInspectingPlant(null)}
+        activityLogs={activityLogs}
+        isWinterMode={settings.winterMode}
+        onCompleteTask={handleCompleteTask}
+        onEditPlant={(plant) => {
+          setEditingPlant(plant);
+          setIsAddModalOpen(true);
+        }}
+        onDeletePlant={handleDeletePlant}
+      />
+
+      <PlantEncyclopediaModal
+        isOpen={isEncyclopediaOpen}
+        onClose={() => setIsEncyclopediaOpen(false)}
+        onAddFromEncyclopedia={handleAddFromEncyclopedia}
+      />
+
+      <CareHistoryModal
+        isOpen={isHistoryOpen}
+        onClose={() => setIsHistoryOpen(false)}
+        activityLogs={activityLogs}
+        plants={plants}
+        onClearLogs={() => setActivityLogs([])}
+      />
+
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        settings={settings}
+        currentOperator={operator}
+        onUserUpdate={(u) => setOperator(u)}
+        onLogout={handleLogout}
+        cloudSyncStatus={cloudSyncStatus}
+        onTriggerSync={async () => {
+          await pushStateToCloud({ plants, activityLogs, settings, user: operator });
+          const remote = await fetchLatestCloudState();
+          if (remote?.plants) setPlants(remote.plants);
+        }}
+        onUpdateSettings={(newSettings) => {
+          setSettings(newSettings);
+          saveSettings(newSettings);
+        }}
+        onRestoreData={() => {
+          setPlants(loadPlants());
+          setActivityLogs(loadActivityLogs());
+          setSettings(loadSettings());
+        }}
+      />
+
+    </div>
+  );
+}
