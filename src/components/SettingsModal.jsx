@@ -86,11 +86,12 @@ export default function SettingsModal({
     const file = e.target.files?.[0];
     if (!file) return;
 
+    const currentUserId = currentOperator?.email || currentOperator?.id;
     const reader = new FileReader();
     reader.onload = (event) => {
       const content = event.target?.result;
       if (typeof content === 'string') {
-        const res = importUserData(content);
+        const res = importUserData(content, currentUserId);
         if (res.success) {
           setImportStatus(`Successfully restored ${res.count} plants.`);
           if (onRestoreData) onRestoreData();
@@ -105,7 +106,8 @@ export default function SettingsModal({
   const handleResetData = () => {
     if (confirm('Are you sure you want to restore default botanical demo plants? Your custom entries will be replaced.')) {
       playGentleTap();
-      resetToDemoData();
+      const currentUserId = currentOperator?.email || currentOperator?.id;
+      resetToDemoData(currentUserId);
       if (onRestoreData) onRestoreData();
       onClose();
     }
@@ -381,7 +383,7 @@ export default function SettingsModal({
 
             <div className="flex items-center gap-2 flex-wrap">
               <button
-                onClick={exportUserData}
+                onClick={() => exportUserData(currentOperator?.email || currentOperator?.id)}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-[#2d5a3f] text-white text-xs font-medium rounded-full hover:bg-[#234731] transition-colors cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />

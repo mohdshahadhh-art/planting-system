@@ -58,7 +58,7 @@ function notifyRemoteUpdate(data) {
 }
 
 // Initialize Real-Time Sync Stream
-export function initRealTimeCloudSync() {
+export function initRealTimeCloudSync(getUserId) {
   // If Supabase is active, subscribe to Supabase Realtime channel
   if (supabase) {
     try {
@@ -66,8 +66,11 @@ export function initRealTimeCloudSync() {
         .channel('public:plant_care_sync')
         .on('broadcast', { event: 'garden_update' }, (payload) => {
           if (payload?.payload?.senderId !== CLIENT_SESSION_ID) {
-            console.info('[CloudSync] Remote garden update received via Supabase Realtime.');
-            notifyRemoteUpdate(payload.payload.data);
+            const currentUserId = getUserId ? getUserId() : null;
+            if (!payload?.payload?.targetUserId || payload?.payload?.targetUserId === currentUserId) {
+              console.info('[CloudSync] Remote garden update received via Supabase Realtime.');
+              notifyRemoteUpdate(payload.payload.data);
+            }
           }
         })
         .subscribe((status) => {
@@ -92,18 +95,19 @@ export function initRealTimeCloudSync() {
 
       eventSource.onopen = () => {
         setSyncStatus('synced');
-        // On connection, pull latest state to make sure we're up to date
-        fetchLatestCloudState();
       };
 
       eventSource.onmessage = (event) => {
         try {
           const payload = JSON.parse(event.data || '{}');
           if (payload.type === 'sync_update' && payload.senderId !== CLIENT_SESSION_ID) {
-            console.info('[CloudSync] Live update received from another device.');
-            setSyncStatus('syncing');
-            notifyRemoteUpdate(payload.data);
-            setTimeout(() => setSyncStatus('synced'), 600);
+            const currentUserId = getUserId ? getUserId() : null;
+            if (!payload.targetUserId || payload.targetUserId === currentUserId) {
+              console.info('[CloudSync] Live update received from another device.');
+              setSyncStatus('syncing');
+              notifyRemoteUpdate(payload.data);
+              setTimeout(() => setSyncStatus('synced'), 600);
+            }
           }
         } catch (e) {
           console.warn('[CloudSync] SSE message parse error:', e);
@@ -127,16 +131,16 @@ export function initRealTimeCloudSync() {
   };
 }
 
-// Fetch the latest state from the Cloud server
-export async function fetchLatestCloudState() {
+// Fetch the latest state from the Cloud server for a specific user
+export async function fetchLatestCloudState(userId = null) {
+  const safeUserId = userId || 'guest';
   try {
     if (supabase) {
       const { data, error } = await supabase
         .from('garden_sync')
         .select('*')
-        .order('updated_at', { ascending: false })
-        .limit(1)
-        .single();
+        .eq('id', safeUserId)
+        .maybeSingle();
 
       if (!error && data) {
         return {
@@ -149,7 +153,7 @@ export async function fetchLatestCloudState() {
       }
     }
 
-    const res = await fetch('/api/sync');
+    const res = await fetch(`/api/sync?userId=${encodeURIComponent(safeUserId)}`);
     if (res.ok) {
       const json = await res.json();
       if (json.success && json.data) {
@@ -162,15 +166,16 @@ export async function fetchLatestCloudState() {
   return null;
 }
 
-// Broadcast and persist changes to the Cloud
+// Broadcast and persist changes to the Cloud scoped to user
 export async function pushStateToCloud({ plants, activityLogs, settings, user }) {
   setSyncStatus('syncing');
+  const userId = user?.email || user?.id || 'guest';
 
   try {
-    // 1. If Supabase configured, push to Postgres table
+    // 1. If Supabase configured, push to Postgres table keyed by userId
     if (supabase) {
       await supabase.from('garden_sync').upsert({
-        id: user?.id || 'default_garden',
+        id: userId,
         plants,
         activity_logs: activityLogs,
         settings,
@@ -178,12 +183,13 @@ export async function pushStateToCloud({ plants, activityLogs, settings, user })
         updated_at: new Date().toISOString()
       });
 
-      // Broadcast event to other connected Supabase clients
+      // Broadcast event to other connected Supabase clients for this user
       await supabase.channel('public:plant_care_sync').send({
         type: 'broadcast',
         event: 'garden_update',
         payload: {
           senderId: CLIENT_SESSION_ID,
+          targetUserId: userId,
           data: { plants, activityLogs, settings, user }
         }
       });
@@ -201,6 +207,7 @@ export async function pushStateToCloud({ plants, activityLogs, settings, user })
         activityLogs,
         settings,
         user,
+        userId,
         senderId: CLIENT_SESSION_ID
       })
     });

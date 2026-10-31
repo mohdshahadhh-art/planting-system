@@ -33,13 +33,7 @@ function cloudSyncPlugin() {
     }
   }
 
-  let cloudStore = loadCloudData() || {
-    plants: null,
-    activityLogs: null,
-    settings: null,
-    user: null,
-    updatedAt: new Date().toISOString()
-  }
+  let cloudStoresByUser = loadCloudData() || {}
 
   return {
     name: 'cloud-sync-server',
@@ -65,7 +59,7 @@ function cloudSyncPlugin() {
             'Connection': 'keep-alive',
             'Access-Control-Allow-Origin': '*'
           })
-          res.write(`data: ${JSON.stringify({ type: 'connected', updatedAt: cloudStore.updatedAt })}\n\n`)
+          res.write(`data: ${JSON.stringify({ type: 'connected', updatedAt: new Date().toISOString() })}\n\n`)
 
           sseClients.add(res)
           req.on('close', () => {
@@ -74,41 +68,48 @@ function cloudSyncPlugin() {
           return
         }
 
-        // 2. GET current cloud data
-        if (req.url === '/api/sync' && req.method === 'GET') {
+        // 2. GET current user-scoped cloud data
+        if (req.url.startsWith('/api/sync') && req.method === 'GET') {
+          const urlObj = new URL(req.url, 'http://localhost:5173')
+          const reqUserId = urlObj.searchParams.get('userId') || 'guest'
+          const userStore = cloudStoresByUser[reqUserId] || null
+
           res.setHeader('Content-Type', 'application/json')
           res.statusCode = 200
           res.end(JSON.stringify({
             success: true,
-            data: cloudStore,
-            updatedAt: cloudStore.updatedAt
+            data: userStore,
+            updatedAt: userStore?.updatedAt || new Date().toISOString()
           }))
           return
         }
 
-        // 3. POST updated cloud data
+        // 3. POST updated user-scoped cloud data
         if (req.url === '/api/sync' && req.method === 'POST') {
           let body = ''
           req.on('data', chunk => { body += chunk })
           req.on('end', () => {
             try {
               const payload = JSON.parse(body || '{}')
-              cloudStore = {
-                ...cloudStore,
+              const reqUserId = payload.userId || payload.user?.email || payload.user?.id || 'guest'
+
+              cloudStoresByUser[reqUserId] = {
+                ...(cloudStoresByUser[reqUserId] || {}),
                 ...(payload.plants !== undefined && { plants: payload.plants }),
                 ...(payload.activityLogs !== undefined && { activityLogs: payload.activityLogs }),
                 ...(payload.settings !== undefined && { settings: payload.settings }),
                 ...(payload.user !== undefined && { user: payload.user }),
                 updatedAt: new Date().toISOString()
               }
-              saveCloudData(cloudStore)
+              saveCloudData(cloudStoresByUser)
 
-              // Broadcast update to all connected mobile & desktop devices
+              // Broadcast update to all connected mobile & desktop devices for this user
               const broadcastMsg = `data: ${JSON.stringify({ 
                 type: 'sync_update', 
-                data: cloudStore, 
+                data: cloudStoresByUser[reqUserId], 
+                targetUserId: reqUserId,
                 senderId: payload.senderId || 'unknown',
-                updatedAt: cloudStore.updatedAt 
+                updatedAt: cloudStoresByUser[reqUserId].updatedAt 
               })}\n\n`
 
               for (const client of sseClients) {
@@ -121,7 +122,7 @@ function cloudSyncPlugin() {
 
               res.setHeader('Content-Type', 'application/json')
               res.statusCode = 200
-              res.end(JSON.stringify({ success: true, updatedAt: cloudStore.updatedAt }))
+              res.end(JSON.stringify({ success: true, updatedAt: cloudStoresByUser[reqUserId].updatedAt }))
             } catch (err) {
               res.statusCode = 400
               res.end(JSON.stringify({ success: false, error: err.message }))

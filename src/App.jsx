@@ -78,10 +78,14 @@ export default function App() {
     setOperator(null);
   };
 
-  // Core Data
-  const [plants, setPlants] = useState(() => loadPlants());
-  const [activityLogs, setActivityLogs] = useState(() => loadActivityLogs());
-  const [settings, setSettings] = useState(() => loadSettings());
+  const currentUserId = useMemo(() => {
+    return operator?.email || operator?.id || 'guest';
+  }, [operator]);
+
+  // Core Data scoped to the currently signed-in user account
+  const [plants, setPlants] = useState(() => loadPlants(currentUserId));
+  const [activityLogs, setActivityLogs] = useState(() => loadActivityLogs(currentUserId));
+  const [settings, setSettings] = useState(() => loadSettings(currentUserId));
   
   // Navigation & Search
   const [activeTab, setActiveTab] = useState('garden');
@@ -115,6 +119,33 @@ export default function App() {
   const isInitialMountRef = useRef(true);
   const isRemoteUpdatingRef = useRef(false);
 
+  // Account Switching & User Isolation Effect:
+  // When switching from Account A to Account B, immediately swap to Account B's isolated garden data
+  useEffect(() => {
+    isRemoteUpdatingRef.current = true;
+    const userPlants = loadPlants(currentUserId);
+    const userLogs = loadActivityLogs(currentUserId);
+    const userSettings = loadSettings(currentUserId);
+
+    setPlants(userPlants);
+    setActivityLogs(userLogs);
+    setSettings(userSettings);
+
+    // Pull cloud state specifically for this user account
+    fetchLatestCloudState(currentUserId).then((remoteData) => {
+      if (remoteData?.plants && remoteData.plants.length > 0) {
+        setPlants(remoteData.plants);
+        if (remoteData.activityLogs) setActivityLogs(remoteData.activityLogs);
+        if (remoteData.settings) setSettings(prev => ({ ...prev, ...remoteData.settings }));
+      }
+      setTimeout(() => {
+        isRemoteUpdatingRef.current = false;
+      }, 500);
+    }).catch(() => {
+      isRemoteUpdatingRef.current = false;
+    });
+  }, [currentUserId]);
+
   // Real-Time Cloud Synchronization Lifecycle
   useEffect(() => {
     const unsubStatus = onSyncStatusChange((status) => {
@@ -140,27 +171,14 @@ export default function App() {
       }
     });
 
-    const cleanupSync = initRealTimeCloudSync();
-
-    // Fetch initial state from cloud if available
-    fetchLatestCloudState().then((remoteData) => {
-      if (remoteData?.plants && remoteData.plants.length > 0) {
-        isRemoteUpdatingRef.current = true;
-        setPlants(remoteData.plants);
-        if (remoteData.activityLogs) setActivityLogs(remoteData.activityLogs);
-        if (remoteData.settings) setSettings(prev => ({ ...prev, ...remoteData.settings }));
-        setTimeout(() => {
-          isRemoteUpdatingRef.current = false;
-        }, 800);
-      }
-    });
+    const cleanupSync = initRealTimeCloudSync(() => currentUserId);
 
     return () => {
       unsubStatus();
       unsubRemote();
       cleanupSync?.();
     };
-  }, [addToast]);
+  }, [addToast, currentUserId]);
 
   const gardenTasks = useMemo(() => {
     return collectGardenTasks(plants, settings.winterMode);
@@ -177,20 +195,23 @@ export default function App() {
     return () => clearInterval(interval);
   }, [plants, settings.winterMode, addToast]);
 
-  // Persist locally
+  // Persist locally for current user
   useEffect(() => {
-    savePlants(plants);
-  }, [plants]);
+    if (isRemoteUpdatingRef.current) return;
+    savePlants(plants, currentUserId);
+  }, [plants, currentUserId]);
 
   useEffect(() => {
-    saveActivityLogs(activityLogs);
-  }, [activityLogs]);
+    if (isRemoteUpdatingRef.current) return;
+    saveActivityLogs(activityLogs, currentUserId);
+  }, [activityLogs, currentUserId]);
 
   useEffect(() => {
-    saveSettings(settings);
-  }, [settings]);
+    if (isRemoteUpdatingRef.current) return;
+    saveSettings(settings, currentUserId);
+  }, [settings, currentUserId]);
 
-  // Debounced push to cloud (skips initial mount and remote incoming updates to prevent echo loops)
+  // Debounced push to cloud for current user account
   useEffect(() => {
     if (isInitialMountRef.current) {
       isInitialMountRef.current = false;
@@ -205,7 +226,7 @@ export default function App() {
     }, 600);
 
     return () => clearTimeout(timer);
-  }, [plants, activityLogs, settings, operator]);
+  }, [plants, activityLogs, settings, operator, currentUserId]);
 
   const triggerConfetti = () => {
     try {
