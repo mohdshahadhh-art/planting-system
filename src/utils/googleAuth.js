@@ -7,11 +7,14 @@
 const SESSION_STORAGE_KEY = 'chene_user_session_v1';
 const CLIENT_ID_STORAGE_KEY = 'chene_google_client_id';
 
+// Default Google Cloud OAuth2 Client ID
+export const DEFAULT_GOOGLE_CLIENT_ID = '126992896813-pqf3fq9sqqq3n798qcj8groiauik8t7p.apps.googleusercontent.com';
+
 export function getGoogleClientId() {
   return (
     import.meta.env?.VITE_GOOGLE_CLIENT_ID ||
     localStorage.getItem(CLIENT_ID_STORAGE_KEY) ||
-    ''
+    DEFAULT_GOOGLE_CLIENT_ID
   );
 }
 
@@ -46,15 +49,34 @@ export function saveUserSession(user) {
   } catch (e) {}
 }
 
+function waitForGoogleSDK(timeoutMs = 3000) {
+  if (typeof window !== 'undefined' && window.google?.accounts?.oauth2) {
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const interval = setInterval(() => {
+      if (typeof window !== 'undefined' && window.google?.accounts?.oauth2) {
+        clearInterval(interval);
+        resolve(true);
+      } else if (Date.now() - start > timeoutMs) {
+        clearInterval(interval);
+        resolve(false);
+      }
+    }, 50);
+  });
+}
+
 // Opens the real accounts.google.com OAuth popup using Google Identity Services
-export function signInWithRealGoogleOAuth() {
+export async function signInWithRealGoogleOAuth() {
   const clientId = getGoogleClientId();
   if (!clientId) {
-    return Promise.reject(new Error('MISSING_CLIENT_ID'));
+    throw new Error('MISSING_CLIENT_ID');
   }
 
-  if (typeof window === 'undefined' || !window.google?.accounts?.oauth2) {
-    return Promise.reject(new Error('GOOGLE_SDK_NOT_LOADED'));
+  const isLoaded = await waitForGoogleSDK();
+  if (!isLoaded || !window.google?.accounts?.oauth2) {
+    throw new Error('GOOGLE_SDK_NOT_LOADED');
   }
 
   return new Promise((resolve, reject) => {
@@ -64,6 +86,9 @@ export function signInWithRealGoogleOAuth() {
         scope: 'email profile openid',
         callback: async (tokenResponse) => {
           if (tokenResponse.error) {
+            if (tokenResponse.error === 'popup_closed_by_user') {
+              return reject(new Error('POPUP_CLOSED'));
+            }
             return reject(new Error(tokenResponse.error_description || tokenResponse.error));
           }
 
@@ -106,6 +131,7 @@ export function signInWithRealGoogleOAuth() {
         }
       });
 
+      // Launch the official Google account chooser popup window
       client.requestAccessToken({ prompt: 'select_account' });
     } catch (err) {
       reject(err);
@@ -144,16 +170,8 @@ export async function signInWithDemoGoogle(customEmail = null) {
 }
 
 // Unified Google Sign-in helper
-export async function signInWithGoogle(customEmail = null) {
-  if (isRealGoogleAuthConfigured()) {
-    try {
-      return await signInWithRealGoogleOAuth();
-    } catch (err) {
-      console.warn('[GoogleAuth] Live OAuth popup was dismissed or unauthorized, falling back to seamless sign-in:', err);
-      return await signInWithDemoGoogle(customEmail);
-    }
-  }
-  return signInWithDemoGoogle(customEmail);
+export async function signInWithGoogle() {
+  return signInWithRealGoogleOAuth();
 }
 
 export function signOutGoogle() {

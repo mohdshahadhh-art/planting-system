@@ -17,6 +17,7 @@ export default function LoginPage({ onLoginSuccess, isDarkMode, onToggleTheme })
   const [password, setPassword] = useState('••••••••••••');
   const [rememberMe, setRememberMe] = useState(true);
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
+  const [googleError, setGoogleError] = useState(null);
 
   const handleAuthSubmit = (e) => {
     if (e) e.preventDefault();
@@ -41,14 +42,22 @@ export default function LoginPage({ onLoginSuccess, isDarkMode, onToggleTheme })
 
   const handleGoogleSignIn = async () => {
     playWaterSound();
+    setGoogleError(null);
     setIsSigningInGoogle(true);
     try {
       const user = await signInWithGoogle();
       playSuccessSound();
       onLoginSuccess(user);
     } catch (err) {
-      console.warn('Google sign-in error:', err);
-      handleGuestLogin();
+      console.warn('Google sign-in result:', err);
+      if (err.message === 'POPUP_CLOSED') {
+        // User closed the popup, do not show error, just stay ready
+        setGoogleError(null);
+      } else if (err.message === 'GOOGLE_SDK_NOT_LOADED') {
+        setGoogleError('Google Identity SDK is loading. Please retry in a moment.');
+      } else {
+        setGoogleError(err.message || 'Google sign-in popup could not complete.');
+      }
     } finally {
       setIsSigningInGoogle(false);
     }
@@ -293,6 +302,21 @@ export default function LoginPage({ onLoginSuccess, isDarkMode, onToggleTheme })
                   )}
                   <span>{isSigningInGoogle ? 'Connecting to Google...' : 'Continue with Google'}</span>
                 </button>
+
+                {googleError && (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-200 text-xs flex items-start justify-between gap-2">
+                    <p className="leading-relaxed">
+                      <strong>Google Notice:</strong> {googleError}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setGoogleError(null)}
+                      className="text-amber-700 dark:text-amber-300 hover:underline font-bold shrink-0 cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                )}
 
                 <div className="relative flex py-1 items-center">
                   <div className="flex-grow border-t border-[#eee9df] dark:border-[#263128]"></div>
